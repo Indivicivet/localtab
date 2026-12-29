@@ -1,0 +1,325 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import vm from "node:vm";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+const SHARED_CODE = fs.readFileSync(path.join(ROOT, "src", "shared.js"), "utf8");
+const BACKGROUND_CODE = fs.readFileSync(
+  path.join(ROOT, "src", "background.js"),
+  "utf8"
+);
+
+function loadShared(mockApi = {}) {
+  const sandbox = {
+    globalThis: {},
+    chrome: mockApi,
+    console,
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(SHARED_CODE, sandbox);
+  return sandbox.LocalTab;
+}
+
+function createMockBrowserHarness() {
+  const storageData = { local: {}, session: {} };
+  const storageListeners = [];
+  const tabUpdatedListeners = [];
+  const tabCreatedListeners = [];
+  const tabAttachedListeners = [];
+  const groupRemovedListeners = [];
+
+  let nextGroupId = 100;
+  const tabs = new Map();
+  const groups = new Map();
+
+  function makeStore(area) {
+    return {
+      async get(key) {
+        if (typeof key === "string") {
+          return { [key]: storageData[area][key] };
+        }
+        return { ...storageData[area] };
+      },
+      async set(obj) {
+        const changes = {};
+        for (const [k, v] of Object.entries(obj)) {
+          changes[k] = { oldValue: storageData[area][k], newValue: v };
+          storageData[area][k] = structuredClone(v);
+        }
+        for (const listener of storageListeners) {
+          listener(changes, area);
+        }
+      },
+    };
+  }
+
+  const mockApi = {
+    storage: {
+      local: makeStore("local"),
+      session: makeStore("session"),
+      onChanged: {
+        addListener(fn) {
+          storageListeners.push(fn);
+        },
+      },
+    },
+    tabs: {
+      async get(tabId) {
+        const tab = tabs.get(tabId);
+        if (!tab) throw new Error(`Missing tab ${tabId}`);
+        return { ...tab };
+      },
+      async query(filter = {}) {
+        return Array.from(tabs.values())
+          .filter((tab) => {
+            if (filter.groupId !== undefined && tab.groupId !== filter.groupId) {
+              return false;
+            }
+            if (filter.windowId !== undefined && tab.windowId !== filter.windowId) {
+              return false;
+            }
+            return true;
+          })
+          .map((t) => ({ ...t }));
+      },
+      async group({ tabIds, groupId, createProperties }) {
+        const ids = Array.isArray(tabIds) ? tabIds : [tabIds];
+        let targetId = groupId;
+        if (targetId === undefined) {
+          targetId = nextGroupId++;
+          const firstTab = tabs.get(ids[0]);
+          groups.set(targetId, {
+            id: targetId,
+            title: "",
+            color: "grey",
+            windowId: createProperties?.windowId ?? firstTab.windowId,
+          });
+        } else if (!groups.has(targetId)) {
+          throw new Error(`Missing group ${targetId}`);
+        }
+
+        const oldGroups = new Set();
+        for (const id of ids) {
+          const tab = tabs.get(id);
+          if (!tab) throw new Error(`Missing tab ${id}`);
+          if (tab.pinned) throw new Error("Cannot group pinned tab");
+          if (tab.groupId !== -1) oldGroups.add(tab.groupId);
+          tab.groupId = targetId;
+        }
+        cleanupEmptyGroups(oldGroups);
+        return targetId;
+      },
+      async ungroup(tabIds) {
+        const ids = Array.isArray(tabIds) ? tabIds : [tabIds];
+        const oldGroups = new Set();
+        for (const id of ids) {
+          const tab = tabs.get(id);
+          if (!tab) continue;
+          if (tab.groupId !== -1) oldGroups.add(tab.groupId);
+          tab.groupId = -1;
+        }
+        cleanupEmptyGroups(oldGroups);
+      },
+      onUpdated: { addListener: (fn) => tabUpdatedListeners.push(fn) },
+      onCreated: { addListener: (fn) => tabCreatedListeners.push(fn) },
+      onAttached: { addListener: (fn) => tabAttachedListeners.push(fn) },
+    },
+    tabGroups: {
+      TAB_GROUP_ID_NONE: -1,
+      async query() {
+        return Array.from(groups.values()).map((g) => ({ ...g }));
+      },
+      async update(groupId, props) {
+        const group = groups.get(groupId);
+        if (!group) throw new Error(`Missing group ${groupId}`);
+        Object.assign(group, props);
+        return { ...group };
+      },
+      onRemoved: { addListener: (fn) => groupRemovedListeners.push(fn) },
+    },
+    runtime: {
+      onInstalled: { addListener() {} },
+      onStartup: { addListener() {} },
+    },
+  };
+
+  function cleanupEmptyGroups(candidateIds) {
+    for (const gid of candidateIds) {
+      const stillHasTab = Array.from(tabs.values()).some((t) => t.groupId === gid);
+      if (!stillHasTab && groups.has(gid)) {
+        const removed = groups.get(gid);
+        groups.delete(gid);
+        for (const fn of groupRemovedListeners) fn(removed);
+      }
+    }
+  }
+
+  const sandbox = {
+    globalThis: {},
+    chrome: mockApi,
+    console,
+    setTimeout,
+    clearTimeout,
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(SHARED_CODE, sandbox);
+  vm.runInNewContext(BACKGROUND_CODE, sandbox);
+
+  return {
+    api: mockApi,
+    LocalTab: sandbox.LocalTab,
+    tabs,
+    groups,
+    addTab(tab) {
+      tabs.set(tab.id, { groupId: -1, pinned: false, windowId: 1, ...tab });
+    },
+    addUserGroup(id, props) {
+      groups.set(id, { id, title: "User", color: "blue", windowId: 1, ...props });
+    },
+    async emitTabUpdated(tabId, changeInfo) {
+      const tab = tabs.get(tabId);
+      if (changeInfo.url !== undefined) tab.url = changeInfo.url;
+      if (changeInfo.pinned !== undefined) tab.pinned = changeInfo.pinned;
+      for (const fn of tabUpdatedListeners) fn(tabId, changeInfo, { ...tab });
+      await new Promise((r) => setTimeout(r, 20));
+    },
+  };
+}
+
+test("extractScheme and normalizeSchemeInput handle common URL forms", () => {
+  const lt = loadShared();
+  assert.equal(lt.extractScheme("file:///C:/Users/demo.html"), "file");
+  assert.equal(lt.extractScheme("HTTP://localhost:8000/test"), "http");
+  assert.equal(lt.extractScheme("view-source:https://example.com"), "view-source");
+  assert.equal(lt.extractScheme("about:config"), "about");
+  assert.equal(lt.extractScheme(""), null);
+
+  assert.equal(lt.normalizeSchemeInput("  FTP://example.com "), "ftp");
+  assert.equal(lt.normalizeSchemeInput("view-source:"), "view-source");
+  assert.equal(lt.normalizeSchemeInput("chrome"), "chrome");
+  assert.equal(lt.normalizeSchemeInput("123invalid"), null);
+  assert.equal(lt.normalizeSchemeInput("bad scheme"), null);
+});
+
+test("matchRule enforces defaults, precedence, and ignored new-tab URLs", () => {
+  const lt = loadShared();
+  const settings = lt.cloneDefaults();
+
+  assert.equal(lt.matchRule("file:///tmp/notes.html", settings)?.id, "file");
+  assert.equal(lt.matchRule("http://localhost:3000", settings)?.id, "http");
+  assert.equal(lt.matchRule("https://example.com", settings), null);
+  assert.equal(lt.matchRule("ftp://files.example.com", settings), null);
+
+  // Turning on "other" matches non-https schemes except ignored new-tab pages.
+  settings.rules.find((r) => r.scheme === "*").enabled = true;
+  assert.equal(lt.matchRule("ftp://files.example.com", settings)?.id, "other");
+  assert.equal(lt.matchRule("chrome://extensions", settings)?.id, "other");
+  assert.equal(lt.matchRule("chrome://newtab/", settings), null);
+  assert.equal(lt.matchRule("about:newtab", settings), null);
+  assert.equal(lt.matchRule("about:blank", settings), null);
+
+  // Disabling http:// explicitly must NOT fall through to "other".
+  settings.rules.find((r) => r.scheme === "http").enabled = false;
+  assert.equal(lt.matchRule("http://example.com", settings), null);
+
+  // Master toggle disables everything.
+  settings.enabled = false;
+  assert.equal(lt.matchRule("file:///tmp/notes.html", settings), null);
+});
+
+test("hexToTabGroupColor maps colors to intuitive browser tab-group palette names", () => {
+  const lt = loadShared();
+  assert.equal(lt.hexToTabGroupColor("#f97316"), "orange");
+  assert.equal(lt.hexToTabGroupColor("#ef4444"), "red");
+  assert.equal(lt.hexToTabGroupColor("#eab308"), "yellow");
+  assert.equal(lt.hexToTabGroupColor("#22c55e"), "green");
+  assert.equal(lt.hexToTabGroupColor("#06b6d4"), "cyan");
+  assert.equal(lt.hexToTabGroupColor("#3b82f6"), "blue");
+  assert.equal(lt.hexToTabGroupColor("#8b5cf6"), "purple");
+  assert.equal(lt.hexToTabGroupColor("#ec4899"), "pink");
+  assert.equal(lt.hexToTabGroupColor("#808080"), "grey");
+  assert.equal(lt.hexToTabGroupColor("#111111"), "grey");
+});
+
+test("normalizeSettings keeps builtin rules and sanitizes custom rules", () => {
+  const lt = loadShared();
+  const normalized = lt.normalizeSettings({
+    enabled: true,
+    favicon: { enabled: true, style: "invalid-style" },
+    tabGroups: { enabled: false, mode: "per-tab" },
+    rules: [
+      { id: "file", scheme: "file", enabled: false, color: "#123456", builtin: true },
+      { scheme: "FTP://", color: "#00ff00", enabled: true },
+      { scheme: "https", color: "#ff0000", enabled: true },
+      { scheme: "ftp", color: "#ff0000", enabled: true },
+    ],
+  });
+
+  assert.equal(normalized.favicon.style, "badge");
+  assert.equal(normalized.tabGroups.enabled, false);
+  assert.equal(normalized.tabGroups.mode, "per-tab");
+  assert.deepEqual(
+    Array.from(normalized.rules, (r) => r.scheme),
+    ["file", "http", "ftp", "*"]
+  );
+  assert.equal(normalized.rules[0].enabled, false);
+  assert.equal(normalized.rules[0].color, "#123456");
+  assert.equal(normalized.rules[2].color, "#00ff00");
+});
+
+test("background groups matching tabs, ungroups on https redirect, and respects user groups & pinned tabs", async () => {
+  const h = createMockBrowserHarness();
+
+  h.addUserGroup(50, { title: "Work", color: "blue", windowId: 1 });
+  h.addTab({ id: 1, url: "file:///C:/a.html", windowId: 1 });
+  h.addTab({ id: 2, url: "file:///C:/b.pdf", windowId: 1 });
+  h.addTab({ id: 3, url: "http://example.com", windowId: 1 });
+  h.addTab({ id: 4, url: "file:///C:/in-user-group.html", windowId: 1, groupId: 50 });
+  h.addTab({ id: 5, url: "file:///C:/pinned.html", windowId: 1, pinned: true });
+
+  await h.emitTabUpdated(1, { url: "file:///C:/a.html" });
+  await h.emitTabUpdated(2, { url: "file:///C:/b.pdf" });
+  await h.emitTabUpdated(3, { url: "http://example.com" });
+  await h.emitTabUpdated(4, { url: "file:///C:/in-user-group.html" });
+  await h.emitTabUpdated(5, { url: "file:///C:/pinned.html" });
+
+  // Tabs 1 and 2 share one "file" orange group.
+  const fileGroupId = h.tabs.get(1).groupId;
+  assert.notEqual(fileGroupId, -1);
+  assert.equal(h.tabs.get(2).groupId, fileGroupId);
+  assert.equal(h.groups.get(fileGroupId).color, "orange");
+  assert.equal(h.groups.get(fileGroupId).title, "file");
+
+  // Tab 3 is in its own "http" red group.
+  const httpGroupId = h.tabs.get(3).groupId;
+  assert.notEqual(httpGroupId, -1);
+  assert.notEqual(httpGroupId, fileGroupId);
+  assert.equal(h.groups.get(httpGroupId).color, "red");
+  assert.equal(h.groups.get(httpGroupId).title, "http");
+
+  // User group tab and pinned tab were never touched.
+  assert.equal(h.tabs.get(4).groupId, 50);
+  assert.equal(h.tabs.get(5).groupId, -1);
+
+  // Redirecting tab 3 from http:// to https:// ungroups it automatically.
+  await h.emitTabUpdated(3, { url: "https://example.com" });
+  assert.equal(h.tabs.get(3).groupId, -1);
+  assert.equal(h.groups.has(httpGroupId), false);
+
+  // Switching to per-tab mode puts tabs 1 and 2 into separate 1-tab groups with empty titles.
+  const nextSettings = h.LocalTab.cloneDefaults();
+  nextSettings.tabGroups.mode = "per-tab";
+  await h.LocalTab.saveSettings(nextSettings);
+  await new Promise((r) => setTimeout(r, 30));
+
+  const g1 = h.tabs.get(1).groupId;
+  const g2 = h.tabs.get(2).groupId;
+  assert.notEqual(g1, -1);
+  assert.notEqual(g2, -1);
+  assert.notEqual(g1, g2);
+  assert.equal(h.groups.get(g1).title, "");
+  assert.equal(h.groups.get(g2).title, "");
+  assert.equal(h.groups.get(g1).color, "orange");
+});

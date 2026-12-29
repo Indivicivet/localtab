@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>LocalTab</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="panel">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span class="brand-name">LocalTab</span>
+        </div>
+        <label class="switch" title="Enable or disable LocalTab">
+          <input id="master-toggle" type="checkbox" />
+          <span class="slider"></span>
+        </label>
+      </header>
+
+      <div id="controls-body" class="controls-body">
+        <div class="mechanism-group">
+          <div class="mech-row">
+            <label class="mech-toggle">
+              <input id="favicon-enabled" type="checkbox" />
+              <span>Favicon</span>
+            </label>
+            <div class="segmented" id="favicon-style" role="radiogroup" aria-label="Favicon style">
+              <button type="button" data-value="badge">Badge</button>
+              <button type="button" data-value="ring">Ring</button>
+              <button type="button" data-value="tint">Tint</button>
+            </div>
+          </div>
+
+          <div class="mech-row">
+            <label class="mech-toggle">
+              <input id="groups-enabled" type="checkbox" />
+              <span>Tab groups</span>
+            </label>
+            <div class="segmented" id="groups-mode" role="radiogroup" aria-label="Tab group mode">
+              <button type="button" data-value="per-scheme">By scheme</button>
+              <button type="button" data-value="per-tab">Per tab</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="file-access-notice" class="notice" hidden></div>
+        <div id="groups-unsupported-notice" class="notice" hidden>
+          Tab groups require Firefox 139+ or Chrome. Favicon highlighting still works.
+        </div>
+
+        <div id="rules-list" class="rules-list"></div>
+
+        <form id="add-rule-form" class="add-row" autocomplete="off">
+          <input
+            id="new-scheme-input"
+            type="text"
+            placeholder="Add scheme (e.g. ftp, about)"
+            aria-label="Scheme name"
+          />
+          <input
+            id="new-scheme-color"
+            type="color"
+            value="#06b6d4"
+            aria-label="Scheme color"
+          />
+          <button type="submit" class="add-btn">Add</button>
+        </form>
+        <div id="add-error" class="add-error" hidden></div>
+
+        <footer class="footer">
+          <span id="active-tab-status" class="status-text"></span>
+          <button id="reset-btn" type="button" class="link-btn">Reset defaults</button>
+        </footer>
+      </div>
+    </main>
+
+    <script src="shared.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

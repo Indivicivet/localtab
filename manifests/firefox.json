@@ -1,0 +1,14 @@
+{
+  "background": {
+    "scripts": [
+      "shared.js",
+      "background.js"
+    ]
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "localtab@localtab.ext",
+      "strict_min_version": "109.0"
+    }
+  }
+}
