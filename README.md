@@ -1,6 +1,8 @@
 # LocalTab
 
-Cross-browser extension (Chrome and Firefox) that highlights non-`https://` tabs so local (`file://`) and unencrypted (`http://`) tabs stand out even when inactive.
+Cross-browser extension (Chrome and Firefox) that highlights local (`file://`) tabs so they are easy to disambiguate from live versions.
+
+You can optionally highlight any sort of URL path (e.g. `http://`, `ftp://`).
 
 **Chrome** (tab groups + badge favicon):
 
