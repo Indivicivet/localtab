@@ -35,13 +35,13 @@
   }
 
   async function getManagedGroups() {
-    const stored = await sessionStore.get(MANAGED_GROUPS_KEY);
+    const stored = await api.storage.local.get(MANAGED_GROUPS_KEY);
     const map = stored[MANAGED_GROUPS_KEY];
     return map && typeof map === "object" ? { ...map } : {};
   }
 
   async function setManagedGroups(map) {
-    await sessionStore.set({ [MANAGED_GROUPS_KEY]: map });
+    await api.storage.local.set({ [MANAGED_GROUPS_KEY]: map });
   }
 
   async function pruneStaleManagedGroups(managed) {
@@ -54,6 +54,48 @@
       }
     }
     return managed;
+  }
+
+  // Reclaim groups created by LocalTab before a browser restart (where session restore
+  // assigns new group IDs) or before an extension upgrade. Never touches named user
+  // groups, differently colored groups, or groups containing non-matching tabs.
+  async function reclaimOrphanedGroups(tabs, settings, managed) {
+    if (!supportsTabGroups() || !settings.enabled) return;
+    const activeGroups = await api.tabGroups.query({});
+    const tabsByGroup = new Map();
+    for (const tab of tabs) {
+      if (tab.groupId == null || tab.groupId === TAB_GROUP_ID_NONE) continue;
+      if (!tabsByGroup.has(tab.groupId)) tabsByGroup.set(tab.groupId, []);
+      tabsByGroup.get(tab.groupId).push(tab);
+    }
+
+    for (const group of activeGroups) {
+      if (String(group.id) in managed) continue;
+      const members = tabsByGroup.get(group.id);
+      if (!members || members.length === 0) continue;
+
+      const firstRule = matchRule(members[0].url || members[0].pendingUrl, settings);
+      if (!firstRule) continue;
+
+      const allMatchSameRule = members.every((t) => {
+        const r = matchRule(t.url || t.pendingUrl, settings);
+        return r && r.id === firstRule.id;
+      });
+      if (!allMatchSameRule) continue;
+
+      const expectedColor = hexToTabGroupColor(firstRule.color);
+      const titleMatchesLocalTab =
+        group.title === "" || group.title === firstRule.groupTitle;
+      if (group.color !== expectedColor || !titleMatchesLocalTab) continue;
+
+      managed[String(group.id)] = {
+        ruleId: firstRule.id,
+        mode: members.length > 1 ? "per-scheme" : settings.tabGroups.mode,
+        windowId: group.windowId,
+        color: group.color,
+        title: group.title,
+      };
+    }
   }
 
   async function safeUngroup(tabId) {
@@ -262,6 +304,14 @@
 
       const settings = await loadSettings();
       const managed = await pruneStaleManagedGroups(await getManagedGroups());
+      if (
+        freshTab.groupId != null &&
+        freshTab.groupId !== TAB_GROUP_ID_NONE &&
+        !(String(freshTab.groupId) in managed)
+      ) {
+        const groupTabs = await api.tabs.query({ groupId: freshTab.groupId });
+        await reclaimOrphanedGroups(groupTabs, settings, managed);
+      }
       await syncTabInWindow(freshTab, settings, managed);
       await pruneStaleManagedGroups(managed);
       await setManagedGroups(managed);
@@ -274,6 +324,7 @@
       const settings = await loadSettings();
       const tabs = await api.tabs.query({});
       const managed = await pruneStaleManagedGroups(await getManagedGroups());
+      await reclaimOrphanedGroups(tabs, settings, managed);
 
       for (const tab of tabs) {
         let freshTab;
@@ -323,6 +374,7 @@
     const stored = await sessionStore.get(INJECTED_FLAG_KEY);
     if (stored[INJECTED_FLAG_KEY]) return;
     await sessionStore.set({ [INJECTED_FLAG_KEY]: true });
+    await syncAllTabs();
     await injectContentIntoOpenTabs();
   }
 

@@ -355,3 +355,32 @@ test("background groups matching tabs, preserves managed state across mode toggl
   assert.equal(h.tabs.get(2).groupId, -1);
   assert.equal(h.tabs.get(4).groupId, 50);
 });
+
+test("background reclaims orphaned LocalTab groups after restart while leaving user groups intact", async () => {
+  const h = createMockBrowserHarness();
+
+  // Simulate a pre-existing orphaned LocalTab group (e.g. after browser restart / upgrade)
+  // alongside a user-created named group containing a file:// tab.
+  h.addUserGroup(70, { title: "file", color: "orange", windowId: 1 });
+  h.addUserGroup(80, { title: "My Notes", color: "orange", windowId: 1 });
+  h.addTab({ id: 1, url: "file:///C:/a.html", windowId: 1, groupId: 70 });
+  h.addTab({ id: 2, url: "file:///C:/b.html", windowId: 1, groupId: 80 });
+
+  // Saving settings with showLabels=false should reclaim group 70 and clear its label,
+  // while leaving user group 80 ("My Notes") untouched.
+  const settings = h.LocalTab.cloneDefaults();
+  settings.tabGroups.showLabels = false;
+  await h.LocalTab.saveSettings(settings);
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(h.groups.get(70).title, "");
+  assert.equal(h.groups.get(80).title, "My Notes");
+
+  // Toggling showLabels back ON updates reclaimed group 70 to "file".
+  settings.tabGroups.showLabels = true;
+  await h.LocalTab.saveSettings(settings);
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(h.groups.get(70).title, "file");
+  assert.equal(h.groups.get(80).title, "My Notes");
+});
