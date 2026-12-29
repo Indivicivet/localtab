@@ -252,7 +252,7 @@ test("normalizeSettings keeps builtin rules and sanitizes custom rules", () => {
   const normalized = lt.normalizeSettings({
     enabled: true,
     favicon: { enabled: true, style: "invalid-style" },
-    tabGroups: { enabled: false, mode: "per-tab" },
+    tabGroups: { enabled: false, groupSameType: true, showLabels: true },
     rules: [
       { id: "file", scheme: "file", enabled: false, color: "#123456", builtin: true },
       { scheme: "FTP://", color: "#00ff00", enabled: true },
@@ -263,7 +263,8 @@ test("normalizeSettings keeps builtin rules and sanitizes custom rules", () => {
 
   assert.equal(normalized.favicon.style, "badge");
   assert.equal(normalized.tabGroups.enabled, false);
-  assert.equal(normalized.tabGroups.mode, "per-tab");
+  assert.equal(normalized.tabGroups.groupSameType, true);
+  assert.equal(normalized.tabGroups.showLabels, true);
   assert.deepEqual(
     Array.from(normalized.rules, (r) => r.scheme),
     ["file", "http", "ftp", "*"]
@@ -294,17 +295,22 @@ test("background groups matching tabs, preserves managed state across mode toggl
   await h.emitTabUpdated(4, { url: "file:///C:/in-user-group.html" });
   await h.emitTabUpdated(5, { url: "file:///C:/pinned.html" });
 
-  // Tabs 1 and 2 share one orange group with no title text by default.
-  const fileGroupId = h.tabs.get(1).groupId;
-  assert.notEqual(fileGroupId, -1);
-  assert.equal(h.tabs.get(2).groupId, fileGroupId);
-  assert.equal(h.groups.get(fileGroupId).color, "orange");
-  assert.equal(h.groups.get(fileGroupId).title, "");
+  // By default (groupSameType=false), tabs 1 and 2 get separate individual orange groups
+  // with no title text so they stay in place in the tab strip.
+  const g1Initial = h.tabs.get(1).groupId;
+  const g2Initial = h.tabs.get(2).groupId;
+  assert.notEqual(g1Initial, -1);
+  assert.notEqual(g2Initial, -1);
+  assert.notEqual(g1Initial, g2Initial);
+  assert.equal(h.groups.get(g1Initial).color, "orange");
+  assert.equal(h.groups.get(g1Initial).title, "");
+  assert.equal(h.groups.get(g2Initial).color, "orange");
+  assert.equal(h.groups.get(g2Initial).title, "");
 
   // Tab 3 is in its own red group.
   const httpGroupId = h.tabs.get(3).groupId;
   assert.notEqual(httpGroupId, -1);
-  assert.notEqual(httpGroupId, fileGroupId);
+  assert.notEqual(httpGroupId, g1Initial);
   assert.equal(h.groups.get(httpGroupId).color, "red");
   assert.equal(h.groups.get(httpGroupId).title, "");
 
@@ -317,28 +323,12 @@ test("background groups matching tabs, preserves managed state across mode toggl
   assert.equal(h.tabs.get(3).groupId, -1);
   assert.equal(h.groups.has(httpGroupId), false);
 
-  // Turning showLabels ON updates group title; round-tripping per-scheme -> per-tab -> per-scheme
-  // must keep groups managed and restore shared grouping + title without racing onRemoved.
-  const withLabels = await h.LocalTab.loadSettings();
-  withLabels.tabGroups.showLabels = true;
-  await h.LocalTab.saveSettings(withLabels);
-  await new Promise((r) => setTimeout(r, 30));
-  assert.equal(h.groups.get(h.tabs.get(1).groupId).title, "file");
-
-  withLabels.tabGroups.mode = "per-tab";
-  await h.LocalTab.saveSettings(withLabels);
-  await new Promise((r) => setTimeout(r, 30));
-
-  const g1 = h.tabs.get(1).groupId;
-  const g2 = h.tabs.get(2).groupId;
-  assert.notEqual(g1, -1);
-  assert.notEqual(g2, -1);
-  assert.notEqual(g1, g2);
-  assert.equal(h.groups.get(g1).title, "file");
-  assert.equal(h.groups.get(g2).title, "file");
-
-  withLabels.tabGroups.mode = "per-scheme";
-  await h.LocalTab.saveSettings(withLabels);
+  // Enabling showLabels and groupSameType merges tabs 1 and 2 into one labeled group,
+  // and toggling groupSameType off splits them back cleanly without losing managed state.
+  const updated = await h.LocalTab.loadSettings();
+  updated.tabGroups.showLabels = true;
+  updated.tabGroups.groupSameType = true;
+  await h.LocalTab.saveSettings(updated);
   await new Promise((r) => setTimeout(r, 30));
 
   const mergedGroupId = h.tabs.get(1).groupId;
@@ -347,9 +337,21 @@ test("background groups matching tabs, preserves managed state across mode toggl
   assert.equal(h.groups.get(mergedGroupId).title, "file");
   assert.equal(h.groups.get(mergedGroupId).color, "orange");
 
+  updated.tabGroups.groupSameType = false;
+  await h.LocalTab.saveSettings(updated);
+  await new Promise((r) => setTimeout(r, 30));
+
+  const split1 = h.tabs.get(1).groupId;
+  const split2 = h.tabs.get(2).groupId;
+  assert.notEqual(split1, -1);
+  assert.notEqual(split2, -1);
+  assert.notEqual(split1, split2);
+  assert.equal(h.groups.get(split1).title, "file");
+  assert.equal(h.groups.get(split2).title, "file");
+
   // Disabling tab groups cleanly ungroups all managed tabs (proving none were orphaned).
-  withLabels.tabGroups.enabled = false;
-  await h.LocalTab.saveSettings(withLabels);
+  updated.tabGroups.enabled = false;
+  await h.LocalTab.saveSettings(updated);
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(h.tabs.get(1).groupId, -1);
   assert.equal(h.tabs.get(2).groupId, -1);

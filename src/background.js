@@ -90,7 +90,7 @@
 
       managed[String(group.id)] = {
         ruleId: firstRule.id,
-        mode: members.length > 1 ? "per-scheme" : settings.tabGroups.mode,
+        groupSameType: members.length > 1 ? true : settings.tabGroups.groupSameType,
         windowId: group.windowId,
         color: group.color,
         title: group.title,
@@ -133,17 +133,17 @@
       return;
     }
 
-    const mode = settings.tabGroups.mode;
+    const groupSameType = settings.tabGroups.groupSameType;
     const targetColor = hexToTabGroupColor(rule.color);
     const targetTitle = settings.tabGroups.showLabels ? rule.groupTitle : "";
 
-    if (mode === "per-tab") {
+    if (!groupSameType) {
       // Reuse the current managed group if it already holds only this tab.
       if (currentManaged) {
         const tabsInGroup = await api.tabs.query({ groupId: currentGroupId });
         if (tabsInGroup.length === 1) {
           if (
-            currentManaged.mode !== "per-tab" ||
+            currentManaged.groupSameType !== false ||
             currentManaged.ruleId !== rule.id ||
             currentManaged.color !== targetColor ||
             currentManaged.title !== targetTitle
@@ -154,7 +154,7 @@
             });
             managed[String(currentGroupId)] = {
               ruleId: rule.id,
-              mode: "per-tab",
+              groupSameType: false,
               windowId: tab.windowId,
               color: targetColor,
               title: targetTitle,
@@ -175,7 +175,7 @@
         });
         managed[String(newGroupId)] = {
           ruleId: rule.id,
-          mode: "per-tab",
+          groupSameType: false,
           windowId: tab.windowId,
           color: targetColor,
           title: targetTitle,
@@ -186,10 +186,10 @@
       return;
     }
 
-    // "per-scheme" mode: share one managed group per (windowId, rule.id).
+    // Group same type: share one managed group per (windowId, rule.id).
     const existingEntry = Object.entries(managed).find(
       ([, info]) =>
-        info.mode === "per-scheme" &&
+        info.groupSameType === true &&
         info.windowId === tab.windowId &&
         info.ruleId === rule.id
     );
@@ -250,8 +250,8 @@
     targetTitle,
     managed
   ) {
-    // If the tab is already in a 1-tab managed group (e.g. switching from per-tab),
-    // convert that group in place rather than churning groups.
+    // If the tab is already in a 1-tab managed group, convert that group in place
+    // rather than churning groups.
     if (currentManaged && currentGroupId !== TAB_GROUP_ID_NONE) {
       const tabsInGroup = await api.tabs.query({ groupId: currentGroupId });
       if (tabsInGroup.length === 1) {
@@ -261,7 +261,7 @@
         });
         managed[String(currentGroupId)] = {
           ruleId: rule.id,
-          mode: "per-scheme",
+          groupSameType: true,
           windowId: tab.windowId,
           color: targetColor,
           title: targetTitle,
@@ -281,7 +281,7 @@
       });
       managed[String(newGroupId)] = {
         ruleId: rule.id,
-        mode: "per-scheme",
+        groupSameType: true,
         windowId: tab.windowId,
         color: targetColor,
         title: targetTitle,

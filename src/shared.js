@@ -71,7 +71,7 @@
     },
     tabGroups: {
       enabled: true,
-      mode: "per-scheme",
+      groupSameType: false,
       showLabels: false,
     },
     rules: DEFAULT_RULES,
@@ -117,7 +117,6 @@
     if (!raw || typeof raw !== "object") return base;
 
     const validFaviconStyles = new Set(["badge", "ring", "tint"]);
-    const validGroupModes = new Set(["per-scheme", "per-tab"]);
 
     const enabled = typeof raw.enabled === "boolean" ? raw.enabled : base.enabled;
     const favicon = {
@@ -134,9 +133,10 @@
         typeof raw.tabGroups?.enabled === "boolean"
           ? raw.tabGroups.enabled
           : base.tabGroups.enabled,
-      mode: validGroupModes.has(raw.tabGroups?.mode)
-        ? raw.tabGroups.mode
-        : base.tabGroups.mode,
+      groupSameType:
+        typeof raw.tabGroups?.groupSameType === "boolean"
+          ? raw.tabGroups.groupSameType
+          : base.tabGroups.groupSameType,
       showLabels:
         typeof raw.tabGroups?.showLabels === "boolean"
           ? raw.tabGroups.showLabels

@@ -24,9 +24,10 @@
     faviconEnabled: document.getElementById("favicon-enabled"),
     faviconStyle: document.getElementById("favicon-style"),
     groupsEnabled: document.getElementById("groups-enabled"),
+    groupsSameType: document.getElementById("groups-same-type"),
+    groupsSameTypeWrap: document.getElementById("groups-same-type-wrap"),
     groupsLabels: document.getElementById("groups-labels"),
     groupsLabelsWrap: document.getElementById("groups-labels-wrap"),
-    groupsMode: document.getElementById("groups-mode"),
     fileAccessNotice: document.getElementById("file-access-notice"),
     groupsUnsupportedNotice: document.getElementById("groups-unsupported-notice"),
     rulesList: document.getElementById("rules-list"),
@@ -197,14 +198,12 @@
     els.groupsEnabled.checked = settings.tabGroups.enabled && hasTabGroups;
     els.groupsEnabled.disabled = !hasTabGroups;
     const groupsDisabled = !settings.tabGroups.enabled || !hasTabGroups;
+    els.groupsSameType.checked = settings.tabGroups.groupSameType;
+    els.groupsSameType.disabled = groupsDisabled;
+    els.groupsSameTypeWrap.classList.toggle("is-disabled", groupsDisabled);
     els.groupsLabels.checked = settings.tabGroups.showLabels;
     els.groupsLabels.disabled = groupsDisabled;
     els.groupsLabelsWrap.classList.toggle("is-disabled", groupsDisabled);
-    setSegmentedValue(
-      els.groupsMode,
-      settings.tabGroups.mode,
-      groupsDisabled
-    );
     els.groupsUnsupportedNotice.hidden = hasTabGroups;
 
     renderFileNotice();
@@ -245,15 +244,13 @@
       persistAndRender();
     });
 
-    els.groupsLabels.addEventListener("change", () => {
-      settings.tabGroups.showLabels = els.groupsLabels.checked;
+    els.groupsSameType.addEventListener("change", () => {
+      settings.tabGroups.groupSameType = els.groupsSameType.checked;
       persistAndRender();
     });
 
-    els.groupsMode.addEventListener("click", (event) => {
-      const btn = event.target.closest("button[data-value]");
-      if (!btn) return;
-      settings.tabGroups.mode = btn.dataset.value;
+    els.groupsLabels.addEventListener("change", () => {
+      settings.tabGroups.showLabels = els.groupsLabels.checked;
       persistAndRender();
     });
 
