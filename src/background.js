@@ -12,9 +12,12 @@
 
   const TAB_GROUP_ID_NONE = api.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
   const sessionStore = api.storage.session ?? api.storage.local;
+  const INJECTED_FLAG_KEY = "localtab_injected_once_v1";
+  const MAX_FETCH_ICON_BYTES = 512 * 1024;
 
-  // Serialize tab-group work per window to avoid creating duplicate scheme groups on rapid opens.
-  const windowQueues = new Map();
+  // Serialize every operation that reads or writes managedGroups so tabGroups.onRemoved
+  // can never race with syncAllTabs / syncSingleTab and wipe newly created group IDs.
+  let syncQueue = Promise.resolve();
 
   function supportsTabGroups() {
     return Boolean(
@@ -25,15 +28,9 @@
     );
   }
 
-  function enqueueWindow(windowId, task) {
-    const prev = windowQueues.get(windowId) ?? Promise.resolve();
-    const next = prev.then(task, task);
-    windowQueues.set(windowId, next);
-    next.finally(() => {
-      if (windowQueues.get(windowId) === next) {
-        windowQueues.delete(windowId);
-      }
-    });
+  function enqueue(task) {
+    const next = syncQueue.then(task, task);
+    syncQueue = next;
     return next;
   }
 
@@ -47,26 +44,15 @@
     await sessionStore.set({ [MANAGED_GROUPS_KEY]: map });
   }
 
-  async function removeManagedGroup(groupId) {
-    const managed = await getManagedGroups();
-    if (String(groupId) in managed) {
-      delete managed[String(groupId)];
-      await setManagedGroups(managed);
-    }
-  }
-
   async function pruneStaleManagedGroups(managed) {
     if (!supportsTabGroups()) return managed;
     const activeGroups = await api.tabGroups.query({});
     const activeIds = new Set(activeGroups.map((g) => String(g.id)));
-    let changed = false;
     for (const id of Object.keys(managed)) {
       if (!activeIds.has(id)) {
         delete managed[id];
-        changed = true;
       }
     }
-    if (changed) await setManagedGroups(managed);
     return managed;
   }
 
@@ -107,19 +93,21 @@
 
     const mode = settings.tabGroups.mode;
     const targetColor = hexToTabGroupColor(rule.color);
-    const targetTitle = mode === "per-scheme" ? rule.groupTitle : "";
+    const targetTitle = settings.tabGroups.showLabels ? rule.groupTitle : "";
 
     if (mode === "per-tab") {
-      // Keep the tab in its own 1-tab managed group so its position in the tab strip stays fixed.
-      if (currentManaged && currentManaged.mode === "per-tab") {
+      // Reuse the current managed group if it already holds only this tab.
+      if (currentManaged) {
         const tabsInGroup = await api.tabs.query({ groupId: currentGroupId });
         if (tabsInGroup.length === 1) {
           if (
+            currentManaged.mode !== "per-tab" ||
             currentManaged.ruleId !== rule.id ||
-            currentManaged.color !== targetColor
+            currentManaged.color !== targetColor ||
+            currentManaged.title !== targetTitle
           ) {
             await safeUpdateGroup(currentGroupId, {
-              title: "",
+              title: targetTitle,
               color: targetColor,
             });
             managed[String(currentGroupId)] = {
@@ -127,6 +115,7 @@
               mode: "per-tab",
               windowId: tab.windowId,
               color: targetColor,
+              title: targetTitle,
             };
           }
           return;
@@ -139,7 +128,7 @@
           createProperties: { windowId: tab.windowId },
         });
         await safeUpdateGroup(newGroupId, {
-          title: "",
+          title: targetTitle,
           color: targetColor,
         });
         managed[String(newGroupId)] = {
@@ -147,6 +136,7 @@
           mode: "per-tab",
           windowId: tab.windowId,
           color: targetColor,
+          title: targetTitle,
         };
       } catch {
         // Tab may have closed or become pinned mid-operation.
@@ -168,9 +158,16 @@
         try {
           await api.tabs.group({ tabIds: tab.id, groupId: targetGroupId });
         } catch {
-          // Existing group disappeared; recreate below.
           delete managed[String(targetGroupId)];
-          await createSchemeGroup(tab, rule, targetColor, targetTitle, managed);
+          await createOrConvertSchemeGroup(
+            tab,
+            currentGroupId,
+            currentManaged,
+            rule,
+            targetColor,
+            targetTitle,
+            managed
+          );
           return;
         }
       }
@@ -191,10 +188,46 @@
       return;
     }
 
-    await createSchemeGroup(tab, rule, targetColor, targetTitle, managed);
+    await createOrConvertSchemeGroup(
+      tab,
+      currentGroupId,
+      currentManaged,
+      rule,
+      targetColor,
+      targetTitle,
+      managed
+    );
   }
 
-  async function createSchemeGroup(tab, rule, targetColor, targetTitle, managed) {
+  async function createOrConvertSchemeGroup(
+    tab,
+    currentGroupId,
+    currentManaged,
+    rule,
+    targetColor,
+    targetTitle,
+    managed
+  ) {
+    // If the tab is already in a 1-tab managed group (e.g. switching from per-tab),
+    // convert that group in place rather than churning groups.
+    if (currentManaged && currentGroupId !== TAB_GROUP_ID_NONE) {
+      const tabsInGroup = await api.tabs.query({ groupId: currentGroupId });
+      if (tabsInGroup.length === 1) {
+        await safeUpdateGroup(currentGroupId, {
+          title: targetTitle,
+          color: targetColor,
+        });
+        managed[String(currentGroupId)] = {
+          ruleId: rule.id,
+          mode: "per-scheme",
+          windowId: tab.windowId,
+          color: targetColor,
+          title: targetTitle,
+        };
+        return;
+      }
+    }
+
     try {
       const newGroupId = await api.tabs.group({
         tabIds: tab.id,
@@ -216,57 +249,55 @@
     }
   }
 
-  async function syncSingleTab(tabId) {
-    if (!supportsTabGroups()) return;
-    let tab;
-    try {
-      tab = await api.tabs.get(tabId);
-    } catch {
-      return;
-    }
-    if (!tab || tab.windowId == null) return;
-
-    await enqueueWindow(tab.windowId, async () => {
+  function syncSingleTab(tabId) {
+    if (!supportsTabGroups()) return Promise.resolve();
+    return enqueue(async () => {
       let freshTab;
       try {
         freshTab = await api.tabs.get(tabId);
       } catch {
         return;
       }
+      if (!freshTab || freshTab.windowId == null) return;
+
       const settings = await loadSettings();
       const managed = await pruneStaleManagedGroups(await getManagedGroups());
       await syncTabInWindow(freshTab, settings, managed);
+      await pruneStaleManagedGroups(managed);
       await setManagedGroups(managed);
     });
   }
 
-  async function syncAllTabs() {
-    if (!supportsTabGroups()) return;
-    const settings = await loadSettings();
-    const tabs = await api.tabs.query({});
-    const byWindow = new Map();
-    for (const tab of tabs) {
-      if (!byWindow.has(tab.windowId)) byWindow.set(tab.windowId, []);
-      byWindow.get(tab.windowId).push(tab);
-    }
+  function syncAllTabs() {
+    if (!supportsTabGroups()) return Promise.resolve();
+    return enqueue(async () => {
+      const settings = await loadSettings();
+      const tabs = await api.tabs.query({});
+      const managed = await pruneStaleManagedGroups(await getManagedGroups());
 
-    await Promise.all(
-      Array.from(byWindow.entries()).map(([windowId, windowTabs]) =>
-        enqueueWindow(windowId, async () => {
-          const managed = await pruneStaleManagedGroups(await getManagedGroups());
-          for (const tab of windowTabs) {
-            let freshTab;
-            try {
-              freshTab = await api.tabs.get(tab.id);
-            } catch {
-              continue;
-            }
-            await syncTabInWindow(freshTab, settings, managed);
-          }
-          await setManagedGroups(managed);
-        })
-      )
-    );
+      for (const tab of tabs) {
+        let freshTab;
+        try {
+          freshTab = await api.tabs.get(tab.id);
+        } catch {
+          continue;
+        }
+        await syncTabInWindow(freshTab, settings, managed);
+      }
+
+      await pruneStaleManagedGroups(managed);
+      await setManagedGroups(managed);
+    });
+  }
+
+  function handleGroupRemoved(groupId) {
+    return enqueue(async () => {
+      const managed = await getManagedGroups();
+      if (String(groupId) in managed) {
+        delete managed[String(groupId)];
+        await setManagedGroups(managed);
+      }
+    });
   }
 
   async function injectContentIntoOpenTabs() {
@@ -281,10 +312,51 @@
           files: ["shared.js", "content.js"],
         });
       } catch {
-        // Ignore tabs without permission (e.g. file:// access toggle disabled, PDF viewer).
+        // Ignore tabs without permission (e.g. file:// access toggle disabled).
       }
     }
   }
+
+  async function ensureInitialInjection() {
+    // Runs on install, extension reload, and after toggling "Allow access to file URLs"
+    // (which restarts the extension and clears session storage without firing onInstalled).
+    const stored = await sessionStore.get(INJECTED_FLAG_KEY);
+    if (stored[INJECTED_FLAG_KEY]) return;
+    await sessionStore.set({ [INJECTED_FLAG_KEY]: true });
+    await injectContentIntoOpenTabs();
+  }
+
+  async function fetchIconAsDataUrl(url) {
+    if (typeof url !== "string") return null;
+    if (
+      !url.startsWith("file://") &&
+      !url.startsWith("http://") &&
+      !url.startsWith("https://")
+    ) {
+      return null;
+    }
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) return null;
+      const buf = await resp.arrayBuffer();
+      if (buf.byteLength === 0 || buf.byteLength > MAX_FETCH_ICON_BYTES) return null;
+      const mime = resp.headers.get("content-type")?.split(";")[0] || "image/png";
+      const bytes = new Uint8Array(buf);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i++) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      return `data:${mime};base64,${btoa(binary)}`;
+    } catch {
+      return null;
+    }
+  }
+
+  api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (!message || message.type !== "fetch-icon") return false;
+    fetchIconAsDataUrl(message.url).then((dataUrl) => sendResponse({ dataUrl }));
+    return true;
+  });
 
   api.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (changeInfo.url !== undefined || changeInfo.pinned !== undefined) {
@@ -304,13 +376,18 @@
 
   if (api.tabGroups && api.tabGroups.onRemoved) {
     api.tabGroups.onRemoved.addListener((group) => {
-      removeManagedGroup(group.id);
+      handleGroupRemoved(group.id);
     });
   }
 
   api.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== "local" || !changes[STORAGE_KEY]) return;
     syncAllTabs();
+    loadSettings().then((settings) => {
+      if (settings.enabled && settings.favicon.enabled) {
+        injectContentIntoOpenTabs();
+      }
+    });
   });
 
   api.runtime.onInstalled.addListener(() => {
@@ -320,5 +397,8 @@
 
   api.runtime.onStartup.addListener(() => {
     syncAllTabs();
+    injectContentIntoOpenTabs();
   });
+
+  ensureInitialInjection();
 })();

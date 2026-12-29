@@ -4,11 +4,11 @@ Cross-browser extension (Chrome and Firefox) that highlights non-`https://` tabs
 
 ## Features
 
-- Per-scheme toggles and custom colors with defaults for `file://` (orange), `http://` (red), and an opt-in `other non-https` catch-all (purple).
+- Per-scheme toggles and custom colors with defaults for `file://` (on, orange), `http://` (off, red), and an opt-in `other non-https` catch-all (off, purple).
 - Add rules for any other scheme (`ftp`, `about`, `chrome`, `view-source`, etc.).
 - Two highlighting mechanisms that stay visible on inactive tabs:
-  - Favicon highlight (`Badge`, `Ring`, or `Tint`), plus a colored fallback tile for pages without a favicon (such as local HTML files).
-  - Native browser Tab Groups (`By scheme` or `Per tab`), which also covers tabs where content scripts cannot run (`file://` PDFs, images, `chrome://`, `about:`). Never touches user-created tab groups or pinned tabs.
+  - Favicon highlight (`Badge`, `Ring`, or `Tint`), plus distinct colored fallback icons for pages without a favicon (such as local HTML files).
+  - Native browser Tab Groups (`By scheme` or `Per tab`, with optional `Labels` off by default), which also covers tabs where content scripts cannot run (`file://` PDFs, images, `chrome://`, `about:`). Never touches user-created tab groups or pinned tabs.
 
 ## Build
 

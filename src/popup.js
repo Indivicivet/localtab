@@ -24,6 +24,8 @@
     faviconEnabled: document.getElementById("favicon-enabled"),
     faviconStyle: document.getElementById("favicon-style"),
     groupsEnabled: document.getElementById("groups-enabled"),
+    groupsLabels: document.getElementById("groups-labels"),
+    groupsLabelsWrap: document.getElementById("groups-labels-wrap"),
     groupsMode: document.getElementById("groups-mode"),
     fileAccessNotice: document.getElementById("file-access-notice"),
     groupsUnsupportedNotice: document.getElementById("groups-unsupported-notice"),
@@ -194,10 +196,14 @@
 
     els.groupsEnabled.checked = settings.tabGroups.enabled && hasTabGroups;
     els.groupsEnabled.disabled = !hasTabGroups;
+    const groupsDisabled = !settings.tabGroups.enabled || !hasTabGroups;
+    els.groupsLabels.checked = settings.tabGroups.showLabels;
+    els.groupsLabels.disabled = groupsDisabled;
+    els.groupsLabelsWrap.classList.toggle("is-disabled", groupsDisabled);
     setSegmentedValue(
       els.groupsMode,
       settings.tabGroups.mode,
-      !settings.tabGroups.enabled || !hasTabGroups
+      groupsDisabled
     );
     els.groupsUnsupportedNotice.hidden = hasTabGroups;
 
@@ -236,6 +242,11 @@
 
     els.groupsEnabled.addEventListener("change", () => {
       settings.tabGroups.enabled = els.groupsEnabled.checked;
+      persistAndRender();
+    });
+
+    els.groupsLabels.addEventListener("change", () => {
+      settings.tabGroups.showLabels = els.groupsLabels.checked;
       persistAndRender();
     });
 

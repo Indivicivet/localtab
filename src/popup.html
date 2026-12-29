@@ -37,9 +37,15 @@
               <input id="groups-enabled" type="checkbox" />
               <span>Tab groups</span>
             </label>
-            <div class="segmented" id="groups-mode" role="radiogroup" aria-label="Tab group mode">
-              <button type="button" data-value="per-scheme">By scheme</button>
-              <button type="button" data-value="per-tab">Per tab</button>
+            <div class="mech-controls">
+              <label class="sub-toggle" id="groups-labels-wrap" title="Show scheme text on tab group chip">
+                <input id="groups-labels" type="checkbox" />
+                <span>Labels</span>
+              </label>
+              <div class="segmented" id="groups-mode" role="radiogroup" aria-label="Tab group mode">
+                <button type="button" data-value="per-scheme">By scheme</button>
+                <button type="button" data-value="per-tab">Per tab</button>
+              </div>
             </div>
           </div>
         </div>

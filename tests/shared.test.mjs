@@ -142,6 +142,7 @@ function createMockBrowserHarness() {
     runtime: {
       onInstalled: { addListener() {} },
       onStartup: { addListener() {} },
+      onMessage: { addListener() {} },
     },
   };
 
@@ -208,7 +209,7 @@ test("matchRule enforces defaults, precedence, and ignored new-tab URLs", () => 
   const settings = lt.cloneDefaults();
 
   assert.equal(lt.matchRule("file:///tmp/notes.html", settings)?.id, "file");
-  assert.equal(lt.matchRule("http://localhost:3000", settings)?.id, "http");
+  assert.equal(lt.matchRule("http://localhost:3000", settings), null);
   assert.equal(lt.matchRule("https://example.com", settings), null);
   assert.equal(lt.matchRule("ftp://files.example.com", settings), null);
 
@@ -220,9 +221,12 @@ test("matchRule enforces defaults, precedence, and ignored new-tab URLs", () => 
   assert.equal(lt.matchRule("about:newtab", settings), null);
   assert.equal(lt.matchRule("about:blank", settings), null);
 
-  // Disabling http:// explicitly must NOT fall through to "other".
-  settings.rules.find((r) => r.scheme === "http").enabled = false;
+  // Disabled http:// rule must NOT fall through to "other".
   assert.equal(lt.matchRule("http://example.com", settings), null);
+
+  // Enabling http:// matches it cleanly.
+  settings.rules.find((r) => r.scheme === "http").enabled = true;
+  assert.equal(lt.matchRule("http://localhost:3000", settings)?.id, "http");
 
   // Master toggle disables everything.
   settings.enabled = false;
@@ -269,8 +273,13 @@ test("normalizeSettings keeps builtin rules and sanitizes custom rules", () => {
   assert.equal(normalized.rules[2].color, "#00ff00");
 });
 
-test("background groups matching tabs, ungroups on https redirect, and respects user groups & pinned tabs", async () => {
+test("background groups matching tabs, preserves managed state across mode toggles, and respects user groups & pinned tabs", async () => {
   const h = createMockBrowserHarness();
+
+  // Enable http:// for this test so we verify both file:// and http:// grouping + redirect.
+  const initialSettings = h.LocalTab.cloneDefaults();
+  initialSettings.rules.find((r) => r.scheme === "http").enabled = true;
+  await h.LocalTab.saveSettings(initialSettings);
 
   h.addUserGroup(50, { title: "Work", color: "blue", windowId: 1 });
   h.addTab({ id: 1, url: "file:///C:/a.html", windowId: 1 });
@@ -285,19 +294,19 @@ test("background groups matching tabs, ungroups on https redirect, and respects 
   await h.emitTabUpdated(4, { url: "file:///C:/in-user-group.html" });
   await h.emitTabUpdated(5, { url: "file:///C:/pinned.html" });
 
-  // Tabs 1 and 2 share one "file" orange group.
+  // Tabs 1 and 2 share one orange group with no title text by default.
   const fileGroupId = h.tabs.get(1).groupId;
   assert.notEqual(fileGroupId, -1);
   assert.equal(h.tabs.get(2).groupId, fileGroupId);
   assert.equal(h.groups.get(fileGroupId).color, "orange");
-  assert.equal(h.groups.get(fileGroupId).title, "file");
+  assert.equal(h.groups.get(fileGroupId).title, "");
 
-  // Tab 3 is in its own "http" red group.
+  // Tab 3 is in its own red group.
   const httpGroupId = h.tabs.get(3).groupId;
   assert.notEqual(httpGroupId, -1);
   assert.notEqual(httpGroupId, fileGroupId);
   assert.equal(h.groups.get(httpGroupId).color, "red");
-  assert.equal(h.groups.get(httpGroupId).title, "http");
+  assert.equal(h.groups.get(httpGroupId).title, "");
 
   // User group tab and pinned tab were never touched.
   assert.equal(h.tabs.get(4).groupId, 50);
@@ -308,10 +317,16 @@ test("background groups matching tabs, ungroups on https redirect, and respects 
   assert.equal(h.tabs.get(3).groupId, -1);
   assert.equal(h.groups.has(httpGroupId), false);
 
-  // Switching to per-tab mode puts tabs 1 and 2 into separate 1-tab groups with empty titles.
-  const nextSettings = h.LocalTab.cloneDefaults();
-  nextSettings.tabGroups.mode = "per-tab";
-  await h.LocalTab.saveSettings(nextSettings);
+  // Turning showLabels ON updates group title; round-tripping per-scheme -> per-tab -> per-scheme
+  // must keep groups managed and restore shared grouping + title without racing onRemoved.
+  const withLabels = await h.LocalTab.loadSettings();
+  withLabels.tabGroups.showLabels = true;
+  await h.LocalTab.saveSettings(withLabels);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(h.groups.get(h.tabs.get(1).groupId).title, "file");
+
+  withLabels.tabGroups.mode = "per-tab";
+  await h.LocalTab.saveSettings(withLabels);
   await new Promise((r) => setTimeout(r, 30));
 
   const g1 = h.tabs.get(1).groupId;
@@ -319,7 +334,24 @@ test("background groups matching tabs, ungroups on https redirect, and respects 
   assert.notEqual(g1, -1);
   assert.notEqual(g2, -1);
   assert.notEqual(g1, g2);
-  assert.equal(h.groups.get(g1).title, "");
-  assert.equal(h.groups.get(g2).title, "");
-  assert.equal(h.groups.get(g1).color, "orange");
+  assert.equal(h.groups.get(g1).title, "file");
+  assert.equal(h.groups.get(g2).title, "file");
+
+  withLabels.tabGroups.mode = "per-scheme";
+  await h.LocalTab.saveSettings(withLabels);
+  await new Promise((r) => setTimeout(r, 30));
+
+  const mergedGroupId = h.tabs.get(1).groupId;
+  assert.notEqual(mergedGroupId, -1);
+  assert.equal(h.tabs.get(2).groupId, mergedGroupId);
+  assert.equal(h.groups.get(mergedGroupId).title, "file");
+  assert.equal(h.groups.get(mergedGroupId).color, "orange");
+
+  // Disabling tab groups cleanly ungroups all managed tabs (proving none were orphaned).
+  withLabels.tabGroups.enabled = false;
+  await h.LocalTab.saveSettings(withLabels);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(h.tabs.get(1).groupId, -1);
+  assert.equal(h.tabs.get(2).groupId, -1);
+  assert.equal(h.tabs.get(4).groupId, 50);
 });

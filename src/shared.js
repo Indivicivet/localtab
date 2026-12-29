@@ -48,7 +48,7 @@
       scheme: "http",
       label: "http://",
       groupTitle: "http",
-      enabled: true,
+      enabled: false,
       color: "#ef4444",
       builtin: true,
     },
@@ -72,6 +72,7 @@
     tabGroups: {
       enabled: true,
       mode: "per-scheme",
+      showLabels: false,
     },
     rules: DEFAULT_RULES,
   };
@@ -136,6 +137,10 @@
       mode: validGroupModes.has(raw.tabGroups?.mode)
         ? raw.tabGroups.mode
         : base.tabGroups.mode,
+      showLabels:
+        typeof raw.tabGroups?.showLabels === "boolean"
+          ? raw.tabGroups.showLabels
+          : base.tabGroups.showLabels,
     };
 
     const incomingById = new Map();
