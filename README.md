@@ -2,6 +2,18 @@
 
 Cross-browser extension (Chrome and Firefox) that highlights non-`https://` tabs so local (`file://`) and unencrypted (`http://`) tabs stand out even when inactive.
 
+**Chrome** (tab groups + badge favicon):
+
+![Chrome tab bar with highlighted local file tabs](screenshots/chrome-tabs.png)
+
+**Firefox** (tab groups):
+
+![Firefox tab bar with highlighted local file tabs](screenshots/firefox-tabs.png)
+
+**Settings popup**:
+
+<img src="screenshots/settings-popup.png" alt="LocalTab settings popup" width="348" />
+
 ## Features
 
 - Per-scheme toggles and custom colors with defaults for `file://` (on, orange), `http://` (off, red), and an opt-in `other non-https` catch-all (off, purple).
